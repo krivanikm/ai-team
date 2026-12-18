@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+
+DEFAULT_AUTO = {
+    "low": ["opencode", "copilot", "codex", "agy", "local"],
+    "medium": ["agy", "opencode", "codex", "copilot", "local"],
+    "high": ["codex", "agy", "copilot", "opencode"],
+    "xhigh": ["codex", "agy", "copilot", "opencode"],
+}
+DEFAULT_QUOTA = {"copilot_min_credits": 20, "agy_min_percent": 15}
+CLIS = ("opencode", "claude", "codex", "copilot", "agy", "gh", "kaggle", "colab", "cloudflared")
+
+
+def config_path():
+    return Path(os.environ.get("AI_TEAM_CONFIG", "~/.config/ai-team/config.toml")).expanduser()
+
+
+def load_config():
+    path = config_path()
+    try:
+        with path.open("rb") as stream:
+            return tomllib.load(stream), True
+    except FileNotFoundError:
+        return {}, False
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        print(f"ai-doctor: unable to read config: {error}", file=sys.stderr)
+        return {}, False
+
+
+def get_quota():
+    command = cli_command("ai-quota")
+    if command is None:
+        return {}
+    try:
+        result = subprocess.run([*command, "--json"], capture_output=True, text=True, timeout=45)
+        return json.loads(result.stdout) if result.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+
+
+def cli_command(name):
+    executable = shutil.which(name)
+    if executable:
+        return [executable]
+    script = Path(__file__).with_name(name)
+    return [sys.executable, str(script)] if script.is_file() else None
+
+
+def codex_near_limit():
+    if os.environ.get("AI_RUN_SKIP_CODEX") == "1":
+        return True
+    command = cli_command("ai-usage")
+    if command is None:
+        return False
+    try:
+        return subprocess.run([*command, "--near-limit", "codex"], timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def quota_filtered(config, quota):
+    limits = config.get("quota", {})
+    if not isinstance(limits, dict):
+        limits = {}
+    minimum_copilot = limits.get("copilot_min_credits", DEFAULT_QUOTA["copilot_min_credits"])
+    minimum_agy = limits.get("agy_min_percent", DEFAULT_QUOTA["agy_min_percent"])
+    copilot = quota.get("copilot_remaining")
+    agy = quota.get("agy_percent")
+    blocked = set()
+    if isinstance(copilot, (int, float)) and not isinstance(copilot, bool) and copilot < minimum_copilot:
+        blocked.add("copilot")
+    if isinstance(agy, (int, float)) and not isinstance(agy, bool) and agy < minimum_agy:
+        blocked.add("agy")
+    if codex_near_limit():
+        blocked.add("codex")
+    return blocked
+
+
+def uncomment_jsonc(text):
+    output = []
+    index = 0
+    in_string = False
+    escaped = False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            output.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            index += 1
+        elif char == '"':
+            in_string = True
+            output.append(char)
+            index += 1
+        elif text.startswith("//", index):
+            while index < len(text) and text[index] not in "\r\n":
+                index += 1
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = len(text) if end < 0 else end + 2
+        else:
+            output.append(char)
+            index += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(output))
+
+
+def expand_secret(value):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", value)
+    if match:
+        return os.environ.get(match.group(1))
+    match = re.fullmatch(r"\{file:(.+)\}", value)
+    if match:
+        try:
+            return Path(match.group(1)).expanduser().read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+    return value
+
+
+def local_models(config):
+    worker = config.get("workers", {}).get("local", {})
+    models = worker.get("models", ["lan/qwen3.6-35b", "colab/gpt-oss-20b", "kaggle/qwen3.6-35b"]) if isinstance(worker, dict) else []
+    return models if isinstance(models, list) else []
+
+
+def opencode_config(config):
+    worker = config.get("workers", {}).get("local", {})
+    value = worker.get("opencode_config", "~/.config/opencode/opencode.json") if isinstance(worker, dict) else "~/.config/opencode/opencode.json"
+    path = Path(value).expanduser()
+    try:
+        data = json.loads(uncomment_jsonc(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def local_endpoints(config):
+    models = local_models(config)
+    opencode = opencode_config(config)
+    providers = opencode.get("provider", {})
+    if not isinstance(providers, dict):
+        providers = {}
+    checks = {}
+    for model in models:
+        if not isinstance(model, str) or "/" not in model:
+            checks[model] = False
+            continue
+        provider_name, model_id = model.split("/", 1)
+        provider = providers.get(provider_name, {})
+        options = provider.get("options", {}) if isinstance(provider, dict) else {}
+        base_url = options.get("baseURL") if isinstance(options, dict) else None
+        parsed = urlparse(base_url or "")
+        if parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+            checks[model] = False
+            continue
+        url = base_url.rstrip("/") + "/models"
+        headers = {}
+        api_key = expand_secret(options.get("apiKey")) if isinstance(options, dict) else None
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            with urlopen(Request(url, headers=headers), timeout=2) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            entries = data.get("data", []) if isinstance(data, dict) else []
+            ids = [entry.get("id") for entry in entries if isinstance(entry, dict)]
+            checks[model] = model_id in ids
+        except (OSError, ValueError, TimeoutError):
+            checks[model] = False
+    return checks
+
+
+def main():
+    config, config_exists = load_config()
+    auto = config.get("auto", {})
+    if not isinstance(auto, dict):
+        auto = {}
+    quota = get_quota()
+    blocked = quota_filtered(config, quota)
+    endpoints = local_endpoints(config)
+    print("Detected CLIs")
+    for name in CLIS:
+        print(f"  {name:<12} {'yes' if shutil.which(name) else 'no'}")
+    print(f"Config: {'$AI_TEAM_CONFIG' if os.environ.get('AI_TEAM_CONFIG') else '~/.config/ai-team/config.toml'} ({'found' if config_exists else 'defaults'})")
+    print("Auto chains")
+    for level in ("low", "medium", "high", "xhigh"):
+        chain = auto.get(level, DEFAULT_AUTO[level])
+        if not isinstance(chain, list):
+            chain = DEFAULT_AUTO[level]
+        available = []
+        for worker in chain:
+            if worker in blocked or worker not in ("local",) and shutil.which(str(worker)) is None:
+                continue
+            if worker == "local" and not any(endpoints.values()):
+                continue
+            available.append(str(worker))
+        print(f"  {level:<6} {', '.join(available) if available else 'none'}")
+    if endpoints:
+        print("Local endpoints")
+        for model, reachable in endpoints.items():
+            print(f"  {model}: {'reachable' if reachable else 'unavailable'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

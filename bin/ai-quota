@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+
+TTL = 600
+FIELDS = ("copilot_remaining", "copilot_entitlement", "copilot_reset", "agy_percent")
+
+
+def cache_path():
+    return Path(os.environ.get("AI_TEAM_CACHE", "~/.cache/ai-team")).expanduser() / "quota.json"
+
+
+def empty_snapshot():
+    return {key: None for key in FIELDS}
+
+
+def numeric(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def copilot_snapshot(data):
+    result = empty_snapshot()
+    if not isinstance(data, dict):
+        return result
+    snapshots = data.get("quota_snapshots")
+    if not isinstance(snapshots, dict):
+        return result
+    quota = snapshots.get("premium_interactions")
+    if not isinstance(quota, dict):
+        return result
+    result["copilot_remaining"] = numeric(quota.get("remaining"))
+    result["copilot_entitlement"] = numeric(quota.get("entitlement"))
+    reset = quota.get("reset_date", quota.get("reset_at"))
+    result["copilot_reset"] = reset if isinstance(reset, str) else None
+    return result
+
+
+def agy_remaining(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        for key in ("remaining_percent", "percent_remaining", "agy_percent"):
+            val = data.get(key)
+            if numeric(val) is not None and 0 <= val <= 100:
+                return val
+    match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:remaining|left|available)", text, re.I)
+    if match:
+        value = float(match.group(1))
+        return value if 0 <= value <= 100 else None
+    match = re.search(r"(?:remaining|left|available)[^\d]{0,20}(\d+(?:\.\d+)?)\s*%", text, re.I)
+    if match:
+        value = float(match.group(1))
+        return value if 0 <= value <= 100 else None
+    match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:used|consumed)", text, re.I)
+    if match:
+        return max(0.0, 100.0 - float(match.group(1)))
+    match = re.search(r"\b(\d+(?:\.\d+)?)\s*%", text)
+    if not match:
+        return None
+    value = float(match.group(1))
+    return value if 0 <= value <= 100 else None
+
+
+def run(command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=40, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def fetch_snapshot():
+    result = empty_snapshot()
+    response = run(["gh", "api", "/copilot_internal/user"])
+    if response and response.returncode == 0:
+        try:
+            result.update(copilot_snapshot(json.loads(response.stdout)))
+        except ValueError:
+            pass
+    response = run(["agy", "usage"])
+    if response and response.returncode == 0:
+        result["agy_percent"] = agy_remaining(response.stdout)
+    return result
+
+
+def get_snapshot(refresh):
+    path = cache_path()
+    if not refresh:
+        try:
+            if time.time() - path.stat().st_mtime < TTL:
+                cached = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict):
+                    result = empty_snapshot()
+                    result["copilot_remaining"] = numeric(cached.get("copilot_remaining"))
+                    result["copilot_entitlement"] = numeric(cached.get("copilot_entitlement"))
+                    result["copilot_reset"] = cached.get("copilot_reset") if isinstance(cached.get("copilot_reset"), str) else None
+                    agy = numeric(cached.get("agy_percent"))
+                    result["agy_percent"] = agy if agy is not None and 0 <= agy <= 100 else None
+                    return result
+        except (OSError, ValueError):
+            pass
+    result = fetch_snapshot()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result), encoding="utf-8")
+    except OSError:
+        pass
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="ai-quota")
+    parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    snapshot = get_snapshot(args.refresh)
+    if args.json:
+        print(json.dumps(snapshot))
+    else:
+        copilot = "?" if snapshot["copilot_remaining"] is None or snapshot["copilot_entitlement"] is None else (
+            f'{snapshot["copilot_remaining"]:g}/{snapshot["copilot_entitlement"]:g}')
+        agy = "?" if snapshot["agy_percent"] is None else f'{snapshot["agy_percent"]:g}%'
+        print(f"copilot {copilot} · agy {agy}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

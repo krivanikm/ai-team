@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+
+name = Path(sys.argv[0]).name
+if name == "ai-quota":
+    assert sys.argv[1:] == ["--json"]
+    print(os.getenv("STUB_QUOTA", "{}"))
+    sys.exit(0)
+if name == "ai-usage":
+    assert sys.argv[1:] == ["--near-limit", "codex"]
+    sys.exit(int(os.getenv("STUB_USAGE_RC", "1")))
+
+cache = Path(os.environ["AI_TEAM_CACHE"])
+marker, = (cache / "running").iterdir()
+record = {"worker": name, "args": sys.argv[1:], "marker": marker.read_text().splitlines()[0]}
+calls = cache / "calls.jsonl"
+index = len(calls.read_text().splitlines()) if calls.exists() else 0
+with calls.open("a") as out:
+    print(json.dumps(record), file=out)
+responses = json.loads(os.getenv("STUB_RESPONSES", "[]"))
+response = responses[index] if index < len(responses) else {}
+print(response.get("output", "done"), file=sys.stderr, flush=True)
+time.sleep(response.get("delay", 0))
+sys.exit(response.get("rc", 0))

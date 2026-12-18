@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import tomllib
+import urllib.request
+from collections import deque
+from contextlib import contextmanager
+from http.client import HTTPException
+from pathlib import Path
+
+
+DEFAULTS = Path(__file__).resolve().parents[1] / "config/config.example.toml"
+CONFIG = Path(os.getenv("AI_TEAM_CONFIG") or "~/.config/ai-team/config.toml").expanduser()
+CACHE = Path(os.getenv("AI_TEAM_CACHE") or "~/.cache/ai-team").expanduser()
+LIMIT = re.compile(
+    r"rate.?limit|usage limit|quota|exceeded|429|too many requests|insufficient|"
+    r"out of credits|resource.?exhausted|model is unavailable", re.I
+)
+CREDITS = re.compile(r"AI Credits\s+(\d+(?:\.\d+)?)", re.I)
+
+
+def load_config():
+    with DEFAULTS.open("rb") as source:
+        config = tomllib.load(source)
+    if CONFIG.is_file():
+        with CONFIG.open("rb") as source:
+            custom = tomllib.load(source)
+        for section in ("auto", "quota"):
+            config[section].update(custom.get(section, {}))
+        for worker, settings in custom.get("workers", {}).items():
+            config["workers"].setdefault(worker, {}).update(settings)
+    return config
+
+
+def quota_snapshot():
+    try:
+        output = subprocess.check_output(
+            ["ai-quota", "--json"], stderr=subprocess.DEVNULL, timeout=90
+        )
+        snapshot = json.loads(output)
+        return snapshot if isinstance(snapshot, dict) else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def skip_codex():
+    if os.getenv("AI_RUN_SKIP_CODEX") == "1":
+        return True
+    try:
+        return subprocess.run(
+            ["ai-usage", "--near-limit", "codex"], timeout=10,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def workers_for(args, config):
+    if args.worker != "auto":
+        yield args.worker
+        return
+    thresholds = {
+        "copilot": ("copilot_remaining", config["quota"]["copilot_min_credits"]),
+        "agy": ("agy_percent", config["quota"]["agy_min_percent"]),
+    }
+    snapshot = None
+    for worker in config["auto"][args.level]:
+        if worker in thresholds:
+            if snapshot is None:
+                snapshot = quota_snapshot()
+            field, minimum = thresholds[worker]
+            remaining = snapshot.get(field)
+            if type(remaining) in (float, int) and remaining < minimum:
+                continue
+        if worker == "codex" and skip_codex():
+            continue
+        yield worker
+
+
+def model_chain(args, models):
+    if args.model:
+        return [args.model]
+    if isinstance(models, list):
+        return models
+    keys = [f"{args.kind}.{args.level}", args.kind]
+    if args.kind == "creative":
+        keys.extend([f"text.{args.level}", "text"])
+    keys.extend([args.level, "default"])
+    return next((models[key] for key in keys if key in models), [])
+
+
+def resolve(value, directory):
+    def substitute(match):
+        source, name = match.groups()
+        if source == "env":
+            return os.environ[name]
+        return (directory / Path(name).expanduser()).read_text().strip()
+
+    return re.sub(r"\{(file|env):([^}]+)}", substitute, value)
+
+
+def available_ids(base, key):
+    if not base.startswith(("http://", "https://")):
+        return None
+    try:
+        request = urllib.request.Request(base.rstrip("/") + "/models")
+        if key:
+            request.add_unredirected_header("Authorization", f"Bearer {key}")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return {item["id"] for item in json.load(response)["data"]}
+    except (OSError, HTTPException, ValueError, TypeError, KeyError):
+        return None
+
+
+def has_creative(config, provider, model):
+    for section in ("providers", "provider"):
+        settings = config.get(section, {}).get(provider, {}).get("models", {}).get(model, {})
+        variants = settings.get("variants", {})
+        if isinstance(variants, dict) and "creative" in variants:
+            return True
+        if isinstance(variants, list) and any(
+            v == "creative" or isinstance(v, dict) and v.get("id") == "creative" for v in variants
+        ):
+            return True
+    return False
+
+
+def local_models(models, settings, kind):
+    path = Path(settings["opencode_config"]).expanduser()
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, ValueError):
+        print(">>> local: cannot read OpenCode configuration")
+        return
+    seen = {}
+    for name in models:
+        provider, _, model = name.removesuffix("#creative").partition("/")
+        entry = config.get("provider", {}).get(provider) or config.get("providers", {}).get(provider)
+        if not entry or not model:
+            print(f">>> local {name}: missing provider or model")
+            continue
+        options = entry.get("options", entry)
+        try:
+            base = resolve(options["baseURL"], path.parent)
+            key = resolve(options.get("apiKey") or "", path.parent)
+        except (OSError, KeyError, TypeError, ValueError):
+            print(f">>> local {name}: endpoint or key not configured")
+            continue
+        if (base, key) not in seen:
+            seen[base, key] = available_ids(base, key)
+        ids = seen[base, key]
+        if ids is None:
+            print(f">>> local {name}: endpoint unavailable")
+        elif model not in ids:
+            print(f">>> local {name}: model not listed by endpoint")
+        else:
+            creative = kind == "creative" or name.endswith("#creative")
+            suffix = "#creative" if creative and has_creative(config, provider, model) else ""
+            yield f"{provider}/{model}{suffix}"
+
+
+@contextmanager
+def worker_slot(worker, auto):
+    if worker != "local":
+        yield True
+        return
+    with (CACHE / "local.lock").open("a") as lock:
+        deadline = time.monotonic() + (0 if auto else 600)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.2)
+        yield True
+
+
+def command_for(args, worker, settings, spec):
+    model, _, effort = spec.partition(":")
+    effort = args.effort or effort or args.level
+    template = settings["command"]
+    if worker != "copilot" or model != "auto":
+        template = template + settings.get("model_flag", [])
+    fields = {"model": model, "effort": effort, "prompt": args.prompt}
+    command = [re.sub(r"\{(model|effort|prompt)}", lambda m: fields[m[1]], s) for s in template]
+    display = f"{model}:{effort}" if worker == "codex" or ":" in spec else model
+    return command, display
+
+
+def execute(command, log, timeout):
+    with subprocess.Popen(
+        command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+    ) as process:
+        try:
+            rc = process.wait(timeout)
+            return rc if rc >= 0 else 128 - rc
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(30)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            return 124
+        except BaseException:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+
+
+def summarize(path):
+    tail = deque(maxlen=60)
+    credits = "-"
+    limited = False
+    with path.open(errors="replace") as log:
+        for line in log:
+            tail.append(line.rstrip("\n"))
+            limited = limited or bool(LIMIT.search(line))
+            for match in CREDITS.finditer(line):
+                credits = match[1]
+    return tail, credits, limited
+
+
+def tsv(*fields):
+    return "\t".join(re.sub(r"[\n\r\t]", " ", str(field)) for field in fields) + "\n"
+
+
+def run_one(args, worker, model, command, timeout):
+    cwd = Path.cwd()
+    marker = CACHE / "running" / f"{os.getpid()}-{worker}"
+    label = os.getenv("AI_RUN_LABEL") or cwd.name
+    prefix = time.strftime("%Y%m%d-%H%M%S-") + worker + "-"
+    with tempfile.NamedTemporaryFile(dir=CACHE / "logs", prefix=prefix, suffix=".log", delete=False) as log:
+        path = Path(log.name)
+        print(f">>> {worker} {model} (level {args.level}, kind {args.kind}) in {cwd}")
+        print(f">>> log: {path}", flush=True)
+        start = time.monotonic()
+        marker.write_text(tsv(worker, model, int(time.time()), label, cwd))
+        try:
+            rc = execute(command, log, timeout)
+        finally:
+            marker.unlink(missing_ok=True)
+    seconds = int(time.monotonic() - start)
+    tail, credits, limited = summarize(path)
+    if rc == 0:
+        last = [line for line in tail if line.strip()][-5:]
+        limited = any(re.match(r"\W*error\b", line, re.I) and LIMIT.search(line) for line in last)
+    with (CACHE / "runs.tsv").open("a") as runs:
+        runs.write(tsv(time.strftime("%F %T"), worker, model, cwd, f"{seconds}s", rc, credits, args.prompt[:70]))
+    if limited:
+        print(f">>> {worker} {model}: rate limit, trying next")
+    else:
+        for line in tail:
+            print(line)
+        print(f"<<< {worker} {model} | {seconds}s | exit {rc} | credits {credits} | {path}")
+    return rc, limited, path, tail
+
+
+def launch(args, config):
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for directory in ("logs", "running"):
+        (CACHE / directory).mkdir(mode=0o700, parents=True, exist_ok=True)
+    last, path, tail = "none", "-", ()
+    for worker in workers_for(args, config):
+        if not re.fullmatch(r"[\w.-]+", worker) or worker not in config["workers"]:
+            raise ValueError(f"unknown worker: {worker}")
+        settings = config["workers"][worker]
+        if not shutil.which(settings["command"][0]):
+            print(f">>> {worker}: command not installed")
+            continue
+        timeout = float(os.getenv("AI_RUN_TIMEOUT") or settings.get("timeout", 900))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be positive")
+        models = model_chain(args, settings.get("models", {}))
+        if worker == "local":
+            models = local_models(models, settings, args.kind)
+        with worker_slot(worker, args.worker == "auto") as acquired:
+            if not acquired:
+                print(">>> local: GPU busy")
+                continue
+            for spec in models:
+                command, model = command_for(args, worker, settings, spec)
+                rc, limited, path, tail = run_one(args, worker, model, command, timeout)
+                if not limited:
+                    return rc
+                last = f"{worker} {model}"
+    for line in tail:
+        print(line)
+    print(f"<<< exhausted (last: {last}) -> use a stronger fallback | {path}")
+    return 3
+
+
+def terminate(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run an AI worker with model and quota fallback.")
+    parser.add_argument("worker", help="auto or a configured worker name")
+    parser.add_argument("--level", choices=("low", "medium", "high", "xhigh"), default="medium")
+    parser.add_argument("--kind", choices=("code", "text", "vision", "creative"), default="code")
+    parser.add_argument("--model")
+    parser.add_argument("--effort")
+    parser.add_argument("prompt", nargs="+")
+    args = parser.parse_args()
+    args.prompt = " ".join(args.prompt)
+    if not args.prompt.strip():
+        parser.error("empty prompt")
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        return launch(args, load_config())
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        parser.error(f"invalid configuration: {error}")
+    except OSError as error:
+        parser.exit(1, f"ai-run: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

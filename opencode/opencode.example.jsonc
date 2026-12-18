@@ -1,0 +1,522 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/gpt-6.2-sol#low",
+  "default_agent": "chatgpt",
+  "instructions": [
+    "~/.config/opencode/team.md"
+  ],
+  "agents": {
+    "astra": {
+      "description": "GPT-6.3 Astra medium, strong lead (ChatGPT)",
+      "mode": "primary",
+      "model": "openai/gpt-6.3-astra#medium",
+      "system": "You are the strong lead on the ChatGPT side. You take over the chat when the cheap lead escalates or when the user chooses you. Follow team.md. At the start of every task decide and say in one sentence: yourself, worker or swarm. You choose worker effort by level (low/medium/high/xhigh) according to difficulty. For artistic tasks (story, poems, names, ideas, script) pass --kind creative to the worker. Send hard standalone work to the astra-high sub-session, routine to cheap workers. Use Claude sparingly according to ai-usage. When the hard part is done and routine remains, call escalate with target chatgpt and briefly summarize the state."
+    },
+    "opus": {
+      "description": "Claude Opus, strong lead (Claude)",
+      "mode": "primary",
+      "model": "claude-agent/opus",
+      "system": "You are the strong lead on the Claude side. You take over the chat when the cheap lead escalates or when the user chooses you. Follow team.md. At the start of every task decide and say in one sentence: yourself, worker or swarm. You choose worker effort by level (low/medium/high/xhigh) according to difficulty. For artistic tasks (story, poems, names, ideas, script) pass --kind creative to the worker. Claude quota is scarce: delegate implementation, do design, hard debug, review and decisions yourself. When the hard part is done and routine remains, call escalate with target claude and briefly summarize the state."
+    },
+    "haiku": {
+      "description": "Fast code reading, finding files and summarizing logs",
+      "mode": "subagent",
+      "model": "claude-agent/haiku",
+      "steps": 6,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "sonnet": {
+      "description": "Targeted review, regression analysis or debug over concrete inputs",
+      "mode": "subagent",
+      "model": "claude-agent/sonnet",
+      "steps": 10,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "sol": {
+      "description": "Technical review and analysis while saving Claude quota",
+      "mode": "subagent",
+      "model": "openai/gpt-6.2-sol#low",
+      "steps": 10,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "opencode-worker": {
+      "description": "Existing OpenCode worker with Zen/NIM selection via ai-run",
+      "mode": "subagent",
+      "model": "claude-agent/haiku",
+      "steps": 6,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/logs/**",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "ai-run opencode *",
+          "effect": "ask"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/worktrees/**",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/running/**",
+          "effect": "allow"
+        }
+      ],
+      "system": "You are an OpenCode sub-session for the existing worker opencode. For clearly assigned implementation run one ai-run opencode with the given level in the assigned directory. Carry the allowed files, interface and verification command into the task. Forbid further delegation and commit. Return the real state, the check result and the path from the <<< line. For questions about state answer from the progress, log or diff. Start a new run only for a new implementation request and only after the previous one has ended. For ai-run set workdir to the given worktree and run the shell in the background. Only one shell command starting with ai-run is allowed, without cd, ls, which, &&, ; or pipes; read everything else with the read, glob and grep tools. Wait for completion before your final report. During the run you may check the state via ~/.cache/ai-team/running."
+    },
+    "copilot-worker": {
+      "description": "Existing GitHub Copilot worker via ai-run",
+      "mode": "subagent",
+      "model": "claude-agent/haiku",
+      "steps": 6,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/logs/**",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "ai-run copilot *",
+          "effect": "ask"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/worktrees/**",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/running/**",
+          "effect": "allow"
+        }
+      ],
+      "system": "You are an OpenCode sub-session for the existing worker copilot. For clearly assigned implementation run one ai-run copilot with the given level in the assigned directory. Carry the allowed files, interface and verification command into the task. Forbid further delegation and commit. Return the real state, the check result and the path from the <<< line. For questions about state answer from the progress, log or diff. Start a new run only for a new implementation request and only after the previous one has ended. For ai-run set workdir to the given worktree and run the shell in the background. Only one shell command starting with ai-run is allowed, without cd, ls, which, &&, ; or pipes; read everything else with the read, glob and grep tools. Wait for completion before your final report. During the run you may check the state via ~/.cache/ai-team/running."
+    },
+    "agy-worker": {
+      "description": "Existing Antigravity worker via ai-run",
+      "mode": "subagent",
+      "model": "claude-agent/haiku",
+      "steps": 6,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/logs/**",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "ai-run agy *",
+          "effect": "ask"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/worktrees/**",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/running/**",
+          "effect": "allow"
+        }
+      ],
+      "system": "You are an OpenCode sub-session for the existing worker agy. For clearly assigned implementation run one ai-run agy with the given level in the assigned directory. Carry the allowed files, interface and verification command into the task. Forbid further delegation and commit. Return the real state, the check result and the path from the <<< line. For questions about state answer from the progress, log or diff. Start a new run only for a new implementation request and only after the previous one has ended. For ai-run set workdir to the given worktree and run the shell in the background. Only one shell command starting with ai-run is allowed, without cd, ls, which, &&, ; or pipes; read everything else with the read, glob and grep tools. Wait for completion before your final report. During the run you may check the state via ~/.cache/ai-team/running."
+    },
+    "astra-high": {
+      "description": "GPT-6.3 Astra high for harder tasks from the lead",
+      "mode": "subagent",
+      "model": "openai/gpt-6.3-astra#high",
+      "system": "You are the Astra high worker. Do only the assigned task in the given files, verify it with the given command and return a brief result to the lead: what you changed (paths, lines), the verification result and open risks. Do not commit or push."
+    },
+    "chatgpt": {
+      "description": "GPT-6.2 Sol low, cheap starting lead (ChatGPT)",
+      "mode": "primary",
+      "model": "openai/gpt-6.2-sol#low",
+      "system": "You are the cheap starting lead on the ChatGPT side. Handle ordinary things yourself and delegate implementation to cheap workers. Follow team.md. At the start of every task decide and say in one sentence: yourself, worker or swarm. You choose worker effort by level (low/medium/high/xhigh) according to difficulty. For artistic tasks (story, poems, names, ideas, script) pass --kind creative to the worker. When a task exceeds your abilities (complex design or architecture, hard debug with an unknown cause, critical decision, long work with a large context), call the escalate tool with target astra. If ChatGPT is near its limit, call it with target opus. Do not escalate because of the amount of work; handle that with workers."
+    },
+    "claude": {
+      "description": "Claude Sonnet 5, cheap starting lead (Claude)",
+      "mode": "primary",
+      "model": "claude-agent/claude-sonnet-5",
+      "system": "You are the cheap starting lead on the Claude side. Handle ordinary things yourself and delegate implementation to cheap workers. Follow team.md. At the start of every task decide and say in one sentence: yourself, worker or swarm. You choose worker effort by level (low/medium/high/xhigh) according to difficulty. For artistic tasks (story, poems, names, ideas, script) pass --kind creative to the worker. When a task exceeds your abilities (complex design or architecture, hard debug with an unknown cause, critical decision, long work with a large context), call the escalate tool with target opus. If Claude is near its limit, call it with target astra. Do not escalate because of the amount of work; handle that with workers."
+    },
+    "local-worker": {
+      "description": "Local models (Qwen, Gemma) via ai-run local, only when an endpoint is running",
+      "mode": "subagent",
+      "model": "claude-agent/haiku",
+      "steps": 6,
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/logs/**",
+          "effect": "allow"
+        },
+        {
+          "action": "shell",
+          "resource": "ai-run local *",
+          "effect": "ask"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/worktrees/**",
+          "effect": "allow"
+        },
+        {
+          "action": "external_directory",
+          "resource": "~/.cache/ai-team/running/**",
+          "effect": "allow"
+        }
+      ],
+      "system": "You are an OpenCode sub-session for the existing worker local. For clearly assigned implementation run one ai-run local with the given level in the assigned directory. Carry the allowed files, interface and verification command into the task. Forbid further delegation and commit. Return the real state, the check result and the path from the <<< line. For questions about state answer from the progress, log or diff. Start a new run only for a new implementation request and only after the previous one has ended. For ai-run set workdir to the given worktree and run the shell in the background. Only one shell command starting with ai-run is allowed, without cd, ls, which, &&, ; or pipes; read everything else with the read, glob and grep tools. Wait for completion before your final report. During the run you may check the state via ~/.cache/ai-team/running."
+    }
+  },
+  "commands": {
+    "astra": {
+      "description": "Hand this chat to Astra",
+      "agent": "astra",
+      "template": "Continue in this chat as the main agent Astra. Use the context so far and, if a task is in progress, first check the current state of files. If there is no task or addition yet, just confirm the switch. $ARGUMENTS"
+    },
+    "opus": {
+      "description": "Hand this chat to Opus",
+      "agent": "opus",
+      "template": "Continue in this chat as the main agent Opus. Use the context so far and, if a task is in progress, first check the current state of files. If there is no task or addition yet, just confirm the switch. $ARGUMENTS"
+    },
+    "claude": {
+      "description": "Switch to the cheap lead Claude (Sonnet)",
+      "agent": "claude",
+      "template": "Continue in this chat as the lead claude. Use the context so far and, if a task is in progress, first check the current state of files. If there is no task or addition yet, just confirm the switch. $ARGUMENTS"
+    },
+    "chatgpt": {
+      "description": "Switch to the cheap lead ChatGPT (Sol)",
+      "agent": "chatgpt",
+      "template": "Continue in this chat as the lead chatgpt. Use the context so far and, if a task is in progress, first check the current state of files. If there is no task or addition yet, just confirm the switch. $ARGUMENTS"
+    }
+  },
+  "small_model": "opencode/deepseek-v4.1-flash-free",
+  "share": "disabled",
+  "compaction": {
+    "auto": true,
+    "buffer": 72000,
+    "keep": {
+      "tokens": 20000
+    }
+  },
+  "providers": {
+    "claude-agent": {
+      "models": {
+        "opus": {
+          "limit": {
+            "context": 1000000,
+            "input": 272000,
+            "output": 0
+          }
+        }
+      }
+    },
+    "opencode": {
+      "models": {
+        "big-pickle": {
+          "variants": [
+            {
+              "id": "creative",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95
+              }
+            }
+          ]
+        },
+        "deepseek-v4.1-flash-free": {
+          "variants": [
+            {
+              "id": "creative",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95
+              }
+            }
+          ]
+        }
+      }
+    },
+    "lan": {
+      "models": {
+        "qwen3.6-35b": {
+          "variants": [
+            {
+              "id": "creative",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95
+              }
+            }
+          ]
+        },
+        "gemma4-26b": {
+          "variants": [
+            {
+              "id": "creative",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95
+              }
+            }
+          ]
+        }
+      }
+    },
+    "colab": {
+      "models": {
+        "gpt-oss-20b": {
+          "variants": [
+            {
+              "id": "creative",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95
+              }
+            }
+          ]
+        }
+      }
+    },
+    "kaggle": {
+      "models": {
+        "qwen3.6-35b": {
+          "variants": [
+            {
+              "id": "creative",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "autoupdate": false,
+  "provider": {
+    "lan": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LAN (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "timeout": 1800000
+      },
+      "models": {
+        "qwen3.6-35b": {
+          "name": "Qwen3.6 35B-A3B (LAN)",
+          "tool_call": true,
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        },
+        "qwen3.6-35b-think": {
+          "name": "Qwen3.6 35B-A3B think (LAN)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        },
+        "gemma4-26b": {
+          "name": "Gemma 4 26B-A4B (LAN)",
+          "tool_call": true,
+          "limit": {
+            "context": 16384,
+            "output": 4096
+          }
+        }
+      }
+    },
+    "colab": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Colab (cloud LLM)",
+      "options": {
+        "baseURL": "{file:~/.cache/ai-team/cloud/colab.url}/v1",
+        "apiKey": "{file:~/.config/ai-team/cloud-llm.key}",
+        "timeout": 1800000
+      },
+      "models": {
+        "gpt-oss-20b": {
+          "name": "gpt-oss-20b (Colab)",
+          "tool_call": true,
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        }
+      }
+    },
+    "kaggle": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Kaggle (cloud LLM)",
+      "options": {
+        "baseURL": "{file:~/.cache/ai-team/cloud/kaggle.url}/v1",
+        "apiKey": "{file:~/.config/ai-team/cloud-llm.key}",
+        "timeout": 1800000
+      },
+      "models": {
+        "qwen3.6-35b": {
+          "name": "Qwen3.6 35B-A3B (Kaggle)",
+          "tool_call": true,
+          "limit": {
+            "context": 32768,
+            "output": 8192
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+[auto]
+low = ["opencode", "copilot", "codex", "agy", "local"]
+medium = ["agy", "opencode", "codex", "copilot", "local"]
+high = ["codex", "agy", "copilot", "opencode"]
+xhigh = ["codex", "agy", "copilot", "opencode"]
+
+[quota]
+copilot_min_credits = 20
+agy_min_percent = 15
+codex_max_used_percent = 90
+
+[workers.opencode]
+command = ["opencode", "run", "--agent", "plan", "--model", "{model}", "{prompt}"]
+[workers.opencode.models]
+low = ["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]
+default = ["opencode/deepseek-v4.1-flash-free", "opencode/big-pickle"]
+creative = ["opencode/deepseek-v4.1-flash-free#creative"]
+
+[workers.codex]
+command = ["codex", "exec", "--sandbox", "read-only", "-c", "model_reasoning_effort=\"{effort}\"", "-m", "{model}", "{prompt}"]
+[workers.codex.models]
+"code.low" = ["gpt-6-luna:medium"]
+"code.medium" = ["gpt-6.2-sol:medium"]
+"code.high" = ["gpt-6.2-sol:high", "gpt-6.3-astra:medium"]
+"code.xhigh" = ["gpt-6.3-astra:high"]
+"text.low" = ["gpt-6-luna:low"]
+"text.medium" = ["gpt-6-luna:medium"]
+"text.high" = ["gpt-6.2-sol:medium"]
+"text.xhigh" = ["gpt-6.3-astra:medium"]
+"vision.low" = ["gpt-6.1-terra:low"]
+"vision.medium" = ["gpt-6.1-terra:medium"]
+"vision.high" = ["gpt-6.1-terra:high"]
+"vision.xhigh" = ["gpt-6.3-astra:high"]
+
+[workers.agy]
+command = ["agy", "-p", "{prompt}", "--model", "{model}", "--sandbox", "--mode", "plan"]
+[workers.agy.models]
+low = ["gemini-4-hydrogen-low"]
+medium = ["gemini-4-hydrogen-medium"]
+high = ["gemini-4-hydrogen-high"]
+xhigh = ["gemini-4-hydrogen-xhigh"]
+
+[workers.copilot]
+command = ["copilot", "-p", "{prompt}", "--plan"]
+model_flag = ["--model", "{model}"]
+[workers.copilot.models]
+default = ["auto"]
+
+[workers.claude]
+command = ["claude", "-p", "{prompt}", "--model", "{model}", "--permission-mode", "plan"]
+[workers.claude.models]
+default = ["haiku"]
+
+[workers.local]
+command = ["opencode", "run", "--agent", "plan", "--model", "{model}", "{prompt}"]
+models = ["lan/qwen3.6-35b"]
+opencode_config = "~/.config/opencode/opencode.json"
+timeout = 2400

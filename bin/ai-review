@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+
+def config():
+    path = Path(os.environ.get("AI_TEAM_CONFIG", "~/.config/ai-team/config.toml")).expanduser()
+    try:
+        with path.open("rb") as stream:
+            data = tomllib.load(stream)
+    except FileNotFoundError:
+        return {}
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"unable to read AI team config: {error}") from error
+    return data
+
+
+def model_for(data, family):
+    review = data.get("review", {})
+    if not isinstance(review, dict):
+        review = {}
+    models = review.get("models", {})
+    if not isinstance(models, dict):
+        models = {}
+    defaults = {"claude": "opus", "gpt": "gpt-6.3-astra"}
+    return str(models.get(family, review.get(f"{family}_model", review.get(family, defaults[family]))))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="ai-review")
+    parser.add_argument("family", choices=("claude", "gpt", "opus", "astra"))
+    parser.add_argument("question_file", nargs="?")
+    args = parser.parse_args(argv)
+    family = {"opus": "claude", "astra": "gpt"}.get(args.family, args.family)
+    try:
+        question = (
+            Path(args.question_file).read_text(encoding="utf-8")
+            if args.question_file
+            else sys.stdin.read()
+        )
+        model = model_for(config(), family)
+    except (OSError, ValueError) as error:
+        print(f"ai-review: {error}", file=sys.stderr)
+        return 2
+    try:
+        with tempfile.TemporaryDirectory(prefix="ai-review-") as directory:
+            output_path = Path(directory) / "opinion.txt"
+            if family == "claude":
+                command = ["claude", "--print", "--model", model, "--tools", ""]
+            else:
+                command = ["codex", "exec", "--sandbox", "read-only",
+                           "--output-last-message", str(output_path), "-m", model, "-"]
+            result = subprocess.run(command, input=question, text=True, capture_output=True,
+                                   timeout=120, check=False)
+            if family == "gpt" and output_path.is_file():
+                opinion = output_path.read_text(encoding="utf-8")
+            else:
+                opinion = result.stdout
+            if opinion:
+                print(opinion, end="" if opinion.endswith("\n") else "\n")
+            if result.returncode:
+                if result.stderr:
+                    print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\n") else "\n")
+                return result.returncode
+            return 0
+    except subprocess.TimeoutExpired:
+        print("ai-review: request timed out after 120 seconds", file=sys.stderr)
+        return 124
+    except OSError as error:
+        print(f"ai-review: unable to run review CLI: {error}", file=sys.stderr)
+        return 127
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+pid=$1; log=$2; max=${3:-540}
+timeout "$max" tail --pid="$pid" -f /dev/null 2>/dev/null
+if kill -0 "$pid" 2>/dev/null; then
+  echo "--- still running ($(date +%T)) ---"; tail -n 3 "$log"; exit 75
+fi
+echo "--- done ---"; grep -E '^(ORCH|ERROR|WORKTREE)' "$log" || tail -n 20 "$log"
+grep -q '^ORCH .* done ' "$log"

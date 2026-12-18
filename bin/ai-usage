@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+
+def cache_dir():
+    return Path(os.environ.get("AI_TEAM_CACHE", "~/.cache/ai-team")).expanduser()
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if 0 <= result <= 100 else None
+
+
+def timestamp(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            try:
+                return float(value)
+            except ValueError:
+                return None
+    return None
+
+
+def window_usage(window):
+    if not isinstance(window, dict):
+        return None
+    for key in ("used_percentage", "used_percent", "utilization", "percent_used"):
+        value = number(window.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def window_reset(window):
+    if not isinstance(window, dict):
+        return None
+    for key in ("resets_at", "reset_at", "reset_time", "reset"):
+        value = timestamp(window.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def windows_for(service, payload):
+    if not isinstance(payload, dict):
+        return []
+    if service == "claude":
+        value = payload.get("rate_limits", payload)
+        if not isinstance(value, dict):
+            return []
+        found = []
+        for key in ("five_hour", "5h", "fiveHour", "seven_day", "7d", "sevenDay"):
+            item = value.get(key)
+            if isinstance(item, dict):
+                found.append(item)
+        return found
+    value = payload.get("token_count", payload)
+    if isinstance(value, dict):
+        value = value.get("rate_limits", value)
+    if not isinstance(value, dict):
+        return []
+    return [value[key] for key in ("primary", "secondary") if isinstance(value.get(key), dict)]
+
+
+def load_claude():
+    payload = read_json(cache_dir() / "claude-usage.json")
+    if not isinstance(payload, dict):
+        return None
+    if isinstance(payload.get("data"), dict):
+        return payload["data"]
+    return payload
+
+
+def load_codex():
+    root = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser() / "sessions"
+    try:
+        files = sorted(root.rglob("*.jsonl"), key=lambda item: item.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    for path in files:
+        try:
+            with path.open(encoding="utf-8") as stream:
+                for line in reversed(stream.readlines()):
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    payload = event.get("payload", event)
+                    if not isinstance(payload, dict):
+                        continue
+                    if isinstance(payload.get("token_count"), dict):
+                        return payload
+                    if isinstance(payload.get("info"), dict) and isinstance(payload["info"].get("rate_limits"), dict):
+                        return {"rate_limits": payload["info"]["rate_limits"]}
+                    if isinstance(payload.get("rate_limits"), dict):
+                        return payload
+        except OSError:
+            continue
+    return None
+
+
+def get_usage(service):
+    payload = load_claude() if service == "claude" else load_codex()
+    result = []
+    for window in windows_for(service, payload):
+        used = window_usage(window)
+        if used is not None:
+            result.append((used, window_reset(window)))
+    return result
+
+
+def print_panel():
+    for service, label, names in (
+        ("claude", "Claude", ("5h", "7d")),
+        ("codex", "Codex", ("primary", "secondary")),
+    ):
+        usage = get_usage(service)
+        values = [f"{name} {value:g}%" for name, (value, _) in zip(names, usage)]
+        print(f"{label:<7} {'  '.join(values) if values else '?'}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="ai-usage")
+    parser.add_argument("--capture-claude", action="store_true")
+    parser.add_argument("--near-limit", choices=("claude", "codex"))
+    parser.add_argument("--prefer", action="store_true")
+    parser.add_argument("--panel", action="store_true")
+    args = parser.parse_args(argv)
+    if args.capture_claude:
+        try:
+            payload = json.load(sys.stdin)
+            target = cache_dir() / "claude-usage.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(target.name + f".{os.getpid()}.tmp")
+            temporary.write_text(json.dumps({"captured_at": time.time(), "data": payload}), encoding="utf-8")
+            temporary.replace(target)
+        except (OSError, ValueError) as error:
+            print(f"ai-usage: unable to capture Claude usage: {error}", file=sys.stderr)
+            return 2
+        return 0
+    if args.near_limit:
+        now = time.time()
+        near = any(used >= 90 and reset is not None and reset > now
+                   for used, reset in get_usage(args.near_limit))
+        return 0 if near else 1
+    if args.prefer:
+        values = {}
+        for service in ("claude", "codex"):
+            available = [used for used, reset in get_usage(service)
+                         if reset is None or reset > time.time()]
+            values[service] = max(available) if available else None
+        claude, codex = values["claude"], values["codex"]
+        if claude is not None and codex is not None:
+            print("claude" if claude < codex else "chatgpt")
+        elif claude is not None:
+            print("claude" if claude < 70 else "chatgpt")
+        elif codex is not None:
+            print("chatgpt" if codex < 70 else "claude")
+        else:
+            print("chatgpt")
+        return 0
+    print_panel()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
