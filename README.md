@@ -10,6 +10,12 @@ them.
 It is plain configuration plus a few small Python 3.11+ scripts (standard
 library only). No server, no daemon, no pip install.
 
+## How it was made
+
+ai-team is my idea, and I use it in my own work. I wanted several coding agents
+to work as one team instead of switching between them by hand. I decided what it
+should do, and AI coding agents wrote the code, tests and documentation.
+
 ## Quick start
 
 Clone the repository, open your coding agent (Claude Code, Codex, OpenCode,
